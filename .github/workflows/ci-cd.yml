@@ -1,0 +1,107 @@
+name: EAMS CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  backend-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password123
+          POSTGRES_DB: enterprise_eams
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'backend/package-lock.json'
+
+      - name: Install Backend Dependencies
+        run: |
+          cd backend
+          npm ci
+
+      - name: Setup Database Tables
+        env:
+          PGPASSWORD: password123
+        run: |
+          # Seed tables structure
+          psql -h localhost -U postgres -d enterprise_eams -c "
+          CREATE TABLE IF NOT EXISTS departments (department_id SERIAL PRIMARY KEY, department_name VARCHAR(100) NOT NULL, description TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE IF NOT EXISTS employees (employee_id SERIAL PRIMARY KEY, employee_code VARCHAR(50) UNIQUE NOT NULL, first_name VARCHAR(100) NOT NULL, last_name VARCHAR(100) NOT NULL, email VARCHAR(100) UNIQUE NOT NULL, phone VARCHAR(20), gender VARCHAR(20), date_of_birth DATE, joining_date DATE NOT NULL, designation VARCHAR(100), salary NUMERIC, status VARCHAR(20) DEFAULT 'Active', profile_image TEXT, department_id INTEGER REFERENCES departments(department_id), created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE IF NOT EXISTS skills (skill_id SERIAL PRIMARY KEY, skill_name VARCHAR(100) NOT NULL UNIQUE);
+          CREATE TABLE IF NOT EXISTS employee_skills (employee_id INTEGER REFERENCES employees(employee_id), skill_id INTEGER REFERENCES skills(skill_id), PRIMARY KEY(employee_id, skill_id));
+          CREATE TABLE IF NOT EXISTS users (id SERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL, email VARCHAR(100) UNIQUE NOT NULL, password VARCHAR(200) NOT NULL, role VARCHAR(50), verified BOOLEAN, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE IF NOT EXISTS refresh_tokens (id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id), token TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE IF NOT EXISTS assets (asset_id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, type VARCHAR(100) NOT NULL, serial_number VARCHAR(100) UNIQUE NOT NULL, status VARCHAR(50) DEFAULT 'Available', assigned_to_id INTEGER REFERENCES employees(employee_id), purchase_date DATE, value NUMERIC, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE IF NOT EXISTS leaves (leave_id SERIAL PRIMARY KEY, employee_id INTEGER REFERENCES employees(employee_id), leave_type VARCHAR(100) NOT NULL, start_date DATE, end_date DATE, days NUMERIC, status VARCHAR(50) DEFAULT 'Pending', reason TEXT, applied_date DATE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE IF NOT EXISTS notifications (notification_id SERIAL PRIMARY KEY, employee_id INTEGER REFERENCES employees(employee_id), title VARCHAR(255) NOT NULL, message TEXT NOT NULL, type VARCHAR(50) NOT NULL, is_read BOOLEAN DEFAULT FALSE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE IF NOT EXISTS audit_logs (log_id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id), action VARCHAR(255) NOT NULL, details TEXT, ip_address VARCHAR(50), created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+          INSERT INTO users (id, name, email, password, role, verified) VALUES (1, 'Admin User', 'admin@enterprise.com', '\$2a\$10\$L74Bv4mQ1o.YqT6.yT7q1uX1q.R1hE8l6fO/Kx0kR9Xf/xO.v7wRy', 'Admin', true) ON CONFLICT DO NOTHING;
+          "
+
+      - name: Run Backend Tests
+        env:
+          DB_USER: postgres
+          DB_HOST: localhost
+          DB_NAME: enterprise_eams
+          DB_PASSWORD: password123
+          DB_PORT: 5432
+          JWT_SECRET: test_jwt_secret_key_102938
+          JWT_REFRESH_SECRET: test_jwt_refresh_secret_key_475869
+        run: |
+          cd backend
+          npm test
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'frontend/package-lock.json'
+
+      - name: Install Frontend Dependencies
+        run: |
+          cd frontend
+          npm ci
+
+      - name: Build Frontend static assets
+        run: |
+          cd frontend
+          npm run build
+
+  docker-build:
+    needs: [backend-test, frontend-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Verify Docker Compose Build
+        run: |
+          docker compose build
